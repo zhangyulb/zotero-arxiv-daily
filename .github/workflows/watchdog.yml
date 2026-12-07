@@ -2,10 +2,10 @@ name: Schedule watchdog
 on:
   workflow_dispatch:
   schedule:
-    # Runs 5h after the daily cron (0 22 * * *), safely after the 150m job timeout
+    # Runs 5h after the daily cron (17 22 * * *), safely after the 150m job timeout
     # and typical GitHub Actions schedule queue delays. If the last 24h run is missing
     # or failed, this fails loudly and emails the receiver.
-    - cron: '0 3 * * *'
+    - cron: '17 3 * * *'
 
 jobs:
   check-daily-run:
