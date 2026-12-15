@@ -50,9 +50,14 @@ def _base_config():
 
 
 @pytest.fixture()
-def config(_base_config):
+def config(_base_config, tmp_path):
     """Function-scoped deep copy of the session config.
 
     Safe to mutate inside any test without polluting other tests.
     """
-    return copy.deepcopy(_base_config)
+    from omegaconf import open_dict
+
+    cfg = copy.deepcopy(_base_config)
+    with open_dict(cfg):
+        cfg.executor.digest_output_path = str(tmp_path / "latest_digest.json")
+    return cfg

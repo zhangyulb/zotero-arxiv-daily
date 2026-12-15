@@ -262,3 +262,45 @@ def test_arxiv_feed_failure_degrades_gracefully(config, monkeypatch):
     
     assert papers == []
     assert retriever.has_failures is True
+
+
+def test_arxiv_query_env_overrides_default_categories_and_ignores_empty_secret(config, mock_feedparser, monkeypatch):
+    seen_urls: list[str] = []
+
+    def capture_parse(url):
+        seen_urls.append(url)
+        return mock_feedparser
+
+    monkeypatch.setattr(arxiv_retriever.feedparser, "parse", capture_parse)
+
+    # Empty Action secret ("") falls back cleanly to config.source.arxiv.category
+    monkeypatch.setenv("ARXIV_QUERY", "   ")
+    ret_empty = ArxivRetriever(config)
+    ret_empty._retrieve_raw_papers()
+    assert seen_urls[-1].endswith("/cs.AI+cs.CV")
+
+    # Explicit non-empty ARXIV_QUERY overrides default category list
+    monkeypatch.setenv("ARXIV_QUERY", "cs.CV+eess.IV")
+    ret_override = ArxivRetriever(config)
+    ret_override._retrieve_raw_papers()
+    assert seen_urls[-1] == "https://rss.arxiv.org/atom/cs.CV+eess.IV"
+
+
+def test_entry_to_arxiv_result_normalizes_query_api_http_entry_id():
+    from types import SimpleNamespace
+    from zotero_arxiv_daily.retriever.arxiv_retriever import _entry_to_arxiv_result
+
+    entry = SimpleNamespace(
+        id="http://arxiv.org/abs/2612.21557v1",
+        title="CanoST",
+        author="Alice Smith",
+        summary="Video super-resolution abstract.",
+        link="http://arxiv.org/abs/2612.21557v1",
+        tags=[{"term": "cs.CV"}],
+        arxiv_primary_category={"term": "cs.CV"},
+    )
+    result = _entry_to_arxiv_result(entry)
+    assert result.pdf_url == "https://arxiv.org/pdf/2612.21557v1"
+    assert result.get_short_id() == "2612.21557v1"
+    assert any(lnk.href == "https://arxiv.org/src/2612.21557v1" for lnk in result.links)
+

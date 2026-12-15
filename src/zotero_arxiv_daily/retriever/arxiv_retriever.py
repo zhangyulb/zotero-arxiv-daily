@@ -30,6 +30,21 @@ ARXIV_HEADER_PATTERN = re.compile(
     r"^(?:arxiv:\s*\S+(?:\s+\[[^\]]*\])?)?\s*(?:announce\s+type:\s*[\w-]+)?\s*(?:abstract:\s*)?",
     flags=re.IGNORECASE,
 )
+_ARXIV_ENTRY_ID_PREFIX_RE = re.compile(
+    r"^(?:oai:arxiv\.org:|arxiv:\s*|https?://(?:(?:www|export)\.)?arxiv\.org/(?:abs|pdf|html)/)",
+    flags=re.IGNORECASE,
+)
+
+
+def _normalize_arxiv_entry_id(raw_id: str) -> str:
+    cleaned = (raw_id or "").strip()
+    if not cleaned:
+        return ""
+    cleaned = _ARXIV_ENTRY_ID_PREFIX_RE.sub("", cleaned)
+    cleaned = cleaned.split("#", 1)[0].split("?", 1)[0].strip("/")
+    if cleaned.lower().endswith(".pdf"):
+        cleaned = cleaned[:-4]
+    return cleaned
 
 
 def sleep(seconds: float) -> None:
@@ -152,7 +167,7 @@ def _parse_entry_time(struct_time: Any) -> datetime:
 
 def _entry_to_arxiv_result(entry: Any) -> ArxivResult:
     raw_id = getattr(entry, "id", "") or ""
-    paper_id = raw_id.removeprefix("oai:arXiv.org:")
+    paper_id = _normalize_arxiv_entry_id(raw_id)
     title_raw = getattr(entry, "title", "") or ""
     title = " ".join(title_raw.split())
 
@@ -212,15 +227,17 @@ def _entry_to_arxiv_result(entry: Any) -> ArxivResult:
 class ArxivRetriever(BaseRetriever):
     def __init__(self, config):
         super().__init__(config)
-        self.arxiv_query = os.environ.get("ARXIV_QUERY")
+        self.arxiv_query = (os.environ.get("ARXIV_QUERY") or "").strip() or None
         if not self.config.source.arxiv.category and not self.arxiv_query:
             self.config.source.arxiv.category = ["cs.AI", "cs.CV", "cs.LG", "cs.CL"]
 
     def _retrieve_raw_papers(self) -> list[ArxivResult]:
-        if self.config.source.arxiv.category:
+        if self.arxiv_query:
+            query = self.arxiv_query
+        elif self.config.source.arxiv.category:
             query = '+'.join(self.config.source.arxiv.category)
         else:
-            query = self.arxiv_query or ""
+            query = ""
 
         include_cross_list = self.config.source.arxiv.get("include_cross_list", False)
         rss_url = f"https://rss.arxiv.org/atom/{query}"
@@ -288,7 +305,7 @@ class ArxivRetriever(BaseRetriever):
         raw_papers = []
         for entry in target_entries:
             raw_id = getattr(entry, "id", "") or ""
-            paper_id = raw_id.removeprefix("oai:arXiv.org:")
+            paper_id = _normalize_arxiv_entry_id(raw_id)
             if paper_id and paper_id in seen_paper_ids:
                 continue
             if paper_id:

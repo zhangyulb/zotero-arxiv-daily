@@ -2,7 +2,17 @@ zotero:
   user_id: ${oc.env:ZOTERO_ID,null} # User ID of your Zotero account.
   api_key: ${oc.env:ZOTERO_KEY,null} # An Zotero API key with read access.
   include_path: null # A list of glob patterns marking the Zotero collections that should be included. Example: ["2026/survey/**","2026/reading-group/**"]
-  ignore_path: null # A list of glob patterns marking the Zotero collections that should be excluded. Example: ["2026/ignore/**","archive/**"]
+  ignore_path: # A list of glob patterns marking the Zotero collections that should be excluded. Example: ["2026/ignore/**","archive/**"]
+    - Inbox
+    - Inbox/**
+  write_back:
+    enabled: false
+    mode: confirm
+    intake_collection: Inbox/Daily-Digest
+    attach_summary_note: true
+    local_api_url: http://localhost:23119/api/users/0
+    local_token_path: ~/.config/zotero-arxiv-daily/local_zotero_token.json
+    pending_queue_path: outputs/pending_zotero_saves.json
 
 source:
   arxiv:
@@ -18,6 +28,139 @@ source:
     category: null # The categories of target medrxiv papers. Find categories from [here](https://www.medrxiv.org/) Example: ["psychiatry and clinical psychology", "neurology"]
   chemrxiv:
     include_new_versions: false # Whether to include revised versions (v2, v3, ...) of previously posted chemrxiv preprints in addition to new first postings. chemrxiv has no category filter: all new preprints (a few dozen per day) are retrieved via Crossref and left to the reranker. Example: true
+  blog:
+    watermark_path: ~/.cache/zotero-arxiv-daily/blog_watermarks.sqlite
+    lookback_days: 7
+    timeout_seconds: 15
+    sources:
+      - id: thinking_machines
+        name: Thinking Machines Lab
+        home_url: https://thinkingmachines.ai/blog/
+        feed_url: https://thinkingmachines.ai/sitemap.xml
+        format: sitemap
+        tier: 1
+        url_pattern: "/blog/"
+        exclude_patterns:
+          - "/blog$"
+          - "/blog/$"
+        date_index_url: https://thinkingmachines.ai/blog/
+      - id: lilian_weng
+        name: "Lilian Weng - Lil'Log"
+        home_url: https://lilianweng.github.io/
+        feed_url: https://lilianweng.github.io/index.xml
+        format: rss
+        tier: 1
+      - id: jianlin_su
+        name: Jianlin Su - Scientific Spaces
+        home_url: https://spaces.ac.cn/
+        feed_url: https://spaces.ac.cn/feed
+        format: rss
+        tier: 1
+        pace_seconds: 3.5
+      - id: sander_dieleman
+        name: Sander Dieleman
+        home_url: https://sander.ai/
+        feed_url: https://sander.ai/feed.xml
+        format: atom
+        tier: 1
+      - id: transformer_circuits
+        name: Transformer Circuits
+        home_url: https://transformer-circuits.pub/
+        feed_url: https://transformer-circuits.pub/feed.xml
+        format: atom
+        tier: 1
+      - id: apple_mlr
+        name: Apple Machine Learning Research
+        home_url: https://machinelearning.apple.com/
+        feed_url: https://machinelearning.apple.com/rss.xml
+        format: rss
+        tier: 2
+      - id: bair_blog
+        name: BAIR Blog
+        home_url: https://bair.berkeley.edu/blog/
+        feed_url: https://bair.berkeley.edu/blog/feed.xml
+        format: rss
+        tier: 2
+      - id: vllm_blog
+        name: vLLM Blog
+        home_url: https://blog.vllm.ai/
+        feed_url: https://vllm.ai/blog/rss.xml
+        format: rss
+        tier: 2
+      - id: lmsys_blog
+        name: LMSYS Blog
+        home_url: https://lmsys.org/blog/
+        feed_url: https://lmsys.org/sitemap.xml
+        format: sitemap
+        tier: 2
+        url_pattern: "/blog/"
+        exclude_patterns:
+          - "/blog$"
+          - "/blog/$"
+      - id: sebastian_raschka
+        name: Sebastian Raschka - Ahead of AI
+        home_url: https://magazine.sebastianraschka.com/
+        feed_url: https://magazine.sebastianraschka.com/feed
+        format: rss
+        tier: 2
+      - id: nathan_lambert
+        name: Nathan Lambert - Interconnects
+        home_url: https://www.interconnects.ai/
+        feed_url: https://www.interconnects.ai/feed
+        format: rss
+        tier: 2
+      - id: eugene_yan
+        name: Eugene Yan
+        home_url: https://eugeneyan.com/
+        feed_url: https://eugeneyan.com/rss/
+        format: rss
+        tier: 2
+      - id: anthropic_research
+        name: Anthropic Research & Engineering
+        home_url: https://www.anthropic.com/research
+        feed_url: https://www.anthropic.com/sitemap.xml
+        format: sitemap
+        tier: 2
+        url_pattern: "/(research|engineering)/"
+        exclude_patterns:
+          - "/research$"
+          - "/engineering$"
+      - id: huggingface_blog
+        name: Hugging Face Blog
+        home_url: https://huggingface.co/blog
+        feed_url: https://huggingface.co/blog/feed.xml
+        format: rss
+        tier: 3
+      - id: google_research
+        name: Google Research Blog
+        home_url: https://research.google/blog/
+        feed_url: https://research.google/blog/rss/
+        format: rss
+        tier: 3
+      - id: google_deepmind
+        name: Google DeepMind Blog
+        home_url: https://deepmind.google/blog/
+        feed_url: https://deepmind.google/blog/rss.xml
+        format: rss
+        tier: 3
+      - id: nvidia_tech
+        name: NVIDIA Technical Blog
+        home_url: https://developer.nvidia.com/blog/
+        feed_url: https://developer.nvidia.com/blog/feed
+        format: atom
+        tier: 3
+      - id: meta_engineering
+        name: Engineering at Meta
+        home_url: https://engineering.fb.com/
+        feed_url: https://engineering.fb.com/feed/
+        format: rss
+        tier: 3
+      - id: pytorch_blog
+        name: PyTorch Blog
+        home_url: https://pytorch.org/blog/
+        feed_url: https://pytorch.org/feed/
+        format: rss
+        tier: 3
 
 email:
   sender: ${oc.env:SENDER,null} # The email account of the SMTP server that sends you email. Example: abc@qq.com
@@ -50,11 +193,35 @@ reranker:
     base_url: null # API URL of your embedding model API. Example: https://api.openai.com/v1
     model: null # The model name of the embedding model. Example: text-embedding-3-large
     batch_size: null # The batch size for embedding API requests. Adjust to match your provider's limit. Example: 64
+  multi_lane:
+    core_mode: baseline # Options: baseline or hybrid.
+    hybrid_alpha: 0.3
+    hybrid_k: 5
+    secondary_slots: 4
+    secondary_min_similarity: 0.42
+    secondary_tracks:
+      - name: "AI Agents & Memory"
+        query: "AI coding and research agents, tool use, workflow orchestration, persistent agent memory, retrieval verification, and self-improving harnesses."
+      - name: "LLM Inference & Quantization"
+        query: "Efficient LLM and diffusion inference serving, KV-cache compression, INT4/FP8 quantization, speculative decoding, attention kernels, and NPU/GPU latency optimization."
+      - name: "RL Post-Training"
+        query: "Reinforcement learning post-training for language and generative models, GRPO, reward modeling, verifier-guided rollout scaling, and policy distillation."
+    blog_chunk_words: 350
+    blog_chunk_stride: 220
+    blog_tier_cutoffs:
+      tier1_always_surface: true
+      tier2_arxiv_percentile: 65
+      tier3_arxiv_percentile: 85
 
 executor:
   debug: ${oc.env:DEBUG,null} # Whether to use debug mode. Example: true
   send_empty: false # Whether to send an empty email even if no new papers today. Example: true
   max_paper_num: 100 # The maximum number of the papers presented in the email. Example: 100
   source:
-    - arxiv # The sources of papers to retrieve. Example: ['arxiv','biorxiv','medrxiv']
+    - arxiv
+    - blog # The sources of papers/articles to retrieve. Example: ['arxiv','blog','biorxiv','medrxiv']
   reranker: local # The reranker to use. Example: 'local' or 'api'
+  brief_format: radar # Options: radar (Prototype C) or legacy (flat stack).
+  radar_max_deep_cards: 4
+  radar_max_quick_radar: 4
+  quiet_day_max_items: 2

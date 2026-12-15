@@ -1,12 +1,19 @@
 from tenacity import retry, retry_if_exception, wait_exponential, stop_after_attempt
-from dataclasses import dataclass
-from typing import Optional, TypeVar
+from dataclasses import dataclass, field
+from typing import Literal, Optional, TypeVar
 from datetime import datetime
 import re
 import tiktoken
 from openai import OpenAI
 from loguru import logger
 import json
+
+from .canonical import (
+    clean_zotero_note,
+    is_generic_arxiv_tag,
+    is_substantive_zotero_note,
+)
+
 RawPaperItem = TypeVar('RawPaperItem')
 
 
@@ -47,6 +54,14 @@ def _request_llm(openai_client: OpenAI, llm_params: dict, messages: list[dict]) 
 
 
 @dataclass
+class ZoteroNeighbor:
+    key: str
+    title: str
+    date_added: str
+    similarity: float
+
+
+@dataclass
 class Paper:
     source: str
     title: str
@@ -59,6 +74,24 @@ class Paper:
     affiliations: Optional[list[str]] = None
     score: Optional[float] = None
     has_failures: bool = False
+    item_kind: Literal["paper", "blog", "companion_pair"] = "paper"
+    source_id: Optional[str] = None
+    source_name: Optional[str] = None
+    trust_tier: Optional[int] = None
+    published: Optional[str] = None
+    doi: Optional[str] = None
+    canonical_id: Optional[str] = None
+    linked_arxiv_ids: list[str] = field(default_factory=list)
+    companion_url: Optional[str] = None
+    companion_title: Optional[str] = None
+    lane: Literal["core", "tail_rescue", "blog"] = "core"
+    track_score: Optional[float] = None
+    zotero_neighbors: list[ZoteroNeighbor] = field(default_factory=list)
+    action: Optional[Literal["Deep-Read", "Save-to-Inbox", "Skim"]] = None
+    theme: Optional[str] = None
+    mechanism: Optional[str] = None
+    evidence_and_caveats: Optional[str] = None
+    zotero_delta: Optional[str] = None
 
     @retry(
         retry=retry_if_exception(_is_retryable_llm_error),
@@ -68,7 +101,10 @@ class Paper:
     )
     def _generate_tldr_with_llm(self, openai_client:OpenAI,llm_params:dict) -> str:
         lang = llm_params.get('language', 'English')
-        prompt = f"Given the following information of a paper, generate a one-sentence TLDR summary in {lang}:\n\n"
+        is_blog = self.item_kind == "blog"
+        doc_phrase = "an article" if is_blog else "a paper"
+        system_doc = "technical article" if is_blog else "scientific paper"
+        prompt = f"Given the following information of {doc_phrase}, generate a one-sentence TLDR summary in {lang}:\n\n"
         if self.title:
             prompt += f"Title:\n {self.title}\n\n"
 
@@ -94,7 +130,7 @@ class Paper:
             [
                 {
                     "role": "system",
-                    "content": f"You are an assistant who perfectly summarizes scientific paper, and gives the core idea of the paper to the user. Your answer should be in {lang}.",
+                    "content": f"You are an assistant who perfectly summarizes {system_doc}, and gives the core idea of the {'article' if is_blog else 'paper'} to the user. Your answer should be in {lang}.",
                 },
                 {"role": "user", "content": prompt},
             ],
@@ -121,7 +157,8 @@ class Paper:
     )
     def _generate_affiliations_with_llm(self, openai_client:OpenAI,llm_params:dict) -> Optional[list[str]]:
         if self.full_text is not None:
-            prompt = f"Given the beginning of a paper, extract the affiliations of the authors in a python list format, which is sorted by the author order. If there is no affiliation found, return an empty list '[]':\n\n{self.full_text}"
+            doc_phrase = "an article" if self.item_kind == "blog" else "a paper"
+            prompt = f"Given the beginning of {doc_phrase}, extract the affiliations of the authors in a python list format, which is sorted by the author order. If there is no affiliation found, return an empty list '[]':\n\n{self.full_text}"
             # use gpt-4o tokenizer for estimation
             enc = tiktoken.encoding_for_model("gpt-4o")
             prompt_tokens = enc.encode(prompt)
@@ -133,7 +170,7 @@ class Paper:
                 [
                     {
                         "role": "system",
-                        "content": "You are an assistant who perfectly extracts affiliations of authors from a paper. You should return a python list of affiliations sorted by the author order, like [\"TsingHua University\",\"Peking University\"]. If an affiliation is consisted of multi-level affiliations, like 'Department of Computer Science, TsingHua University', you should return the top-level affiliation 'TsingHua University' only. Do not contain duplicated affiliations. If there is no affiliation found, you should return an empty list [ ]. You should only return the final list of affiliations, and do not return any intermediate results.",
+                        "content": f"You are an assistant who perfectly extracts affiliations of authors from {doc_phrase}. You should return a python list of affiliations sorted by the author order, like [\"TsingHua University\",\"Peking University\"]. If an affiliation is consisted of multi-level affiliations, like 'Department of Computer Science, TsingHua University', you should return the top-level affiliation 'TsingHua University' only. Do not contain duplicated affiliations. If there is no affiliation found, you should return an empty list [ ]. You should only return the final list of affiliations, and do not return any intermediate results.",
                     },
                     {"role": "user", "content": prompt},
                 ],
@@ -166,9 +203,62 @@ class Paper:
             self.has_failures = True
             self.affiliations = None
             return None
+
+
+@dataclass
+class RankedDigest:
+    core_papers: list[Paper]
+    tail_rescues: list[Paper]
+    blog_posts: list[Paper]
+    all_ranked: list[Paper]
+    arxiv_score_percentiles: dict[str, float]
+
+
 @dataclass
 class CorpusPaper:
     title: str
     abstract: str
     added_date: datetime
     paths: list[str]
+    key: str = ""
+    item_type: str = "preprint"
+    url: str = ""
+    doi: str = ""
+    tags: list[str] = field(default_factory=list)
+    notes: list[str] = field(default_factory=list)
+
+    def embedding_text(self) -> str:
+        """Build E2_clean embedding text from title, abstract, substantive notes, and user tags."""
+        title = (self.title or "").strip()
+        abstract = (self.abstract or "").strip()
+
+        parts: list[str] = []
+        if title and abstract:
+            parts.append(f"{title}\n\n{abstract}")
+        elif title:
+            parts.append(title)
+        elif abstract:
+            parts.append(abstract)
+
+        seen_notes: set[str] = set()
+        substantive_notes: list[str] = []
+        for raw_note in self.notes:
+            cleaned = clean_zotero_note(raw_note)
+            if cleaned and is_substantive_zotero_note(cleaned) and cleaned not in seen_notes:
+                seen_notes.add(cleaned)
+                substantive_notes.append(cleaned)
+        if substantive_notes:
+            notes_text = "\n".join(substantive_notes)[:1500]
+            parts.append(f"Notes: {notes_text}")
+
+        seen_tags: set[str] = set()
+        clean_tags: list[str] = []
+        for raw_tag in self.tags:
+            tag = raw_tag.strip() if isinstance(raw_tag, str) else ""
+            if tag and not is_generic_arxiv_tag(tag) and tag not in seen_tags:
+                seen_tags.add(tag)
+                clean_tags.append(tag)
+        if clean_tags:
+            parts.append(f"Tags: {', '.join(clean_tags)}")
+
+        return "\n\n".join(parts)
