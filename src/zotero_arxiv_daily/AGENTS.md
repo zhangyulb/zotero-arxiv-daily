@@ -27,7 +27,6 @@ Core package implementing retrieval, 3-lane Zotero-guided ranking, Prototype C g
 - **Utilities**: `utils.py` contains standalone functions like `send_email`, `normalize_bool`, and `glob_match`.
 
 # ANTI-PATTERNS
-- **Logging**: Do not use the standard `logging` module. Always use `loguru.logger`. The standard logger is explicitly suppressed in `main.py` for external libraries.
 - **Configuration**: Avoid hardcoding parameters. Rely on the Hydra `DictConfig` passed through the `Executor`.
 - **LLM Logic Placement**: Do not place prompt construction in the executor or retrievers; keep entity-specific LLM generation within the `Paper` class methods in `protocol.py`.
 - **Token Limits**: Do not send unbounded text to the LLM. `protocol.py` explicitly truncates prompts using `tiktoken` before API calls to prevent context window overflow.

@@ -248,6 +248,40 @@ class BaseReranker(ABC):
             config.executor.debug = normalize_bool(config.executor.debug, default=False)
         self.config = config
 
+    def encode_texts(self, texts: list[str]) -> np.ndarray | None:
+        """Optionally encode texts into a 2D embedding matrix for cross-lane reuse."""
+        return None
+
+    def _compute_similarity_from_embeddings(
+        self,
+        f1: np.ndarray,
+        f2: np.ndarray,
+    ) -> np.ndarray:
+        if (
+            f1.ndim != 2
+            or f2.ndim != 2
+            or f1.shape[0] == 0
+            or f2.shape[0] == 0
+            or f1.shape[1] == 0
+            or f2.shape[1] == 0
+        ):
+            return np.zeros((f1.shape[0], f2.shape[0]), dtype=np.float64)
+        arr1 = np.asarray(f1, dtype=np.float64)
+        arr2 = np.asarray(f2, dtype=np.float64)
+        norm1 = np.linalg.norm(arr1, axis=1, keepdims=True)
+        norm2 = np.linalg.norm(arr2, axis=1, keepdims=True)
+        n1 = np.divide(arr1, norm1, out=np.zeros_like(arr1), where=norm1 != 0)
+        n2 = np.divide(arr2, norm2, out=np.zeros_like(arr2), where=norm2 != 0)
+        return np.dot(n1, n2.T)
+
+    def _supports_preencoded_corpus(self) -> bool:
+        if "get_similarity_score" in self.__dict__:
+            return False
+        default_fn = getattr(type(self), "_default_get_similarity_score", None)
+        if default_fn is not None and getattr(type(self), "get_similarity_score", None) is not default_fn:
+            return False
+        return True
+
     def rerank(self, candidates: list[Paper], corpus: list[CorpusPaper]) -> list[Paper]:
         corpus = sorted(corpus, key=lambda x: x.added_date, reverse=True)
         time_decay_weight = 1 / (1 + np.log10(np.arange(len(corpus)) + 1))
@@ -256,8 +290,12 @@ class BaseReranker(ABC):
         assert sim.shape == (len(candidates), len(corpus))
         scores = (sim * time_decay_weight).sum(axis=1) * 10
         for s, c in zip(scores, candidates):
-            c.score = s
-        candidates = sorted(candidates, key=lambda x: x.score, reverse=True)
+            c.score = float(s)
+        candidates = sorted(
+            candidates,
+            key=lambda x: x.score if x.score is not None else float("-inf"),
+            reverse=True,
+        )
         return candidates
 
     def rerank_multi_lane(
@@ -313,16 +351,39 @@ class BaseReranker(ABC):
             else:
                 paper_candidates.append(item)
 
+        corpus_embs: np.ndarray | None = None
+        corpus_embs_computed = False
+        use_preencoded = bool(dedup_corpus) and self._supports_preencoded_corpus()
+
+        def _get_corpus_embs() -> np.ndarray | None:
+            nonlocal corpus_embs, corpus_embs_computed
+            if not use_preencoded:
+                return None
+            if not corpus_embs_computed:
+                corpus_embs_computed = True
+                corpus_embs = self.encode_texts(corpus_texts)
+            return corpus_embs
+
         scored_papers: list[Paper] = []
+        paper_embs: np.ndarray | None = None
         paper_scores_arr: np.ndarray | None = None
         arxiv_percentiles: dict[str, float] = {}
         if paper_candidates:
             if dedup_corpus:
                 paper_texts = [_paper_candidate_text(p) for p in paper_candidates]
-                sim_papers = np.asarray(
-                    self.get_similarity_score(paper_texts, corpus_texts),
-                    dtype=np.float64,
-                )
+                preencoded_corpus = _get_corpus_embs()
+                if preencoded_corpus is not None:
+                    paper_embs = self.encode_texts(paper_texts)
+                if preencoded_corpus is not None and paper_embs is not None:
+                    sim_papers = np.asarray(
+                        self._compute_similarity_from_embeddings(paper_embs, preencoded_corpus),
+                        dtype=np.float64,
+                    )
+                else:
+                    sim_papers = np.asarray(
+                        self.get_similarity_score(paper_texts, corpus_texts),
+                        dtype=np.float64,
+                    )
                 assert sim_papers.shape == (len(paper_candidates), len(dedup_corpus))
                 paper_scores_arr = _score_against_corpus(
                     sim_papers, recency_weights, recency_norm, settings
@@ -344,7 +405,14 @@ class BaseReranker(ABC):
                     scored_papers.append(
                         replace(paper, score=0.0, lane="core", zotero_neighbors=[])
                     )
-            scored_papers.sort(key=lambda p: p.score if p.score is not None else 0.0, reverse=True)
+            scored_order = sorted(
+                range(len(scored_papers)),
+                key=lambda i: scored_papers[i].score if scored_papers[i].score is not None else 0.0,
+                reverse=True,
+            )
+            scored_papers = [scored_papers[i] for i in scored_order]
+            if paper_embs is not None:
+                paper_embs = paper_embs[scored_order]
 
         core_limit = top_k_core if top_k_core is not None else 20
         core_window = min(core_limit, len(scored_papers))
@@ -356,10 +424,22 @@ class BaseReranker(ABC):
             eligible_texts = [_paper_candidate_text(p) for p in eligible_papers]
             track_names = [name for name, _ in settings.secondary_tracks]
             track_queries = [query for _, query in settings.secondary_tracks]
-            sim_sec = np.asarray(
-                self.get_similarity_score(eligible_texts, track_queries),
-                dtype=np.float64,
+            eligible_embs = (
+                paper_embs[core_window:]
+                if paper_embs is not None and paper_embs.ndim == 2 and paper_embs.shape[1] > 0
+                else None
             )
+            track_embs = self.encode_texts(track_queries) if eligible_embs is not None else None
+            if eligible_embs is not None and track_embs is not None:
+                sim_sec = np.asarray(
+                    self._compute_similarity_from_embeddings(eligible_embs, track_embs),
+                    dtype=np.float64,
+                )
+            else:
+                sim_sec = np.asarray(
+                    self.get_similarity_score(eligible_texts, track_queries),
+                    dtype=np.float64,
+                )
             assert sim_sec.shape == (len(eligible_papers), len(track_queries))
 
             rescued_candidates: list[tuple[float, float, Paper, str]] = []
@@ -418,10 +498,22 @@ class BaseReranker(ABC):
                 chunk_slices.append((start, len(all_blog_chunks)))
 
             if dedup_corpus and all_blog_chunks:
-                sim_blogs = np.asarray(
-                    self.get_similarity_score(all_blog_chunks, corpus_texts),
-                    dtype=np.float64,
+                preencoded_corpus = _get_corpus_embs()
+                blog_embs = (
+                    self.encode_texts(all_blog_chunks)
+                    if preencoded_corpus is not None
+                    else None
                 )
+                if preencoded_corpus is not None and blog_embs is not None:
+                    sim_blogs = np.asarray(
+                        self._compute_similarity_from_embeddings(blog_embs, preencoded_corpus),
+                        dtype=np.float64,
+                    )
+                else:
+                    sim_blogs = np.asarray(
+                        self.get_similarity_score(all_blog_chunks, corpus_texts),
+                        dtype=np.float64,
+                    )
                 assert sim_blogs.shape == (len(all_blog_chunks), len(dedup_corpus))
                 chunk_scores = _score_against_corpus(
                     sim_blogs, recency_weights, recency_norm, settings

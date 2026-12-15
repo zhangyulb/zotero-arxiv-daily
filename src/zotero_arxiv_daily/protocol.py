@@ -1,10 +1,13 @@
 from tenacity import retry, retry_if_exception, wait_exponential, stop_after_attempt
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
-from typing import Literal, Optional, TypeVar
+from typing import Any, Literal, Optional, TypeVar, cast
 from datetime import datetime
 import re
 import tiktoken
 from openai import OpenAI
+from openai.types.chat import ChatCompletionMessageParam
+from openai.types.responses import ResponseInputParam
 from loguru import logger
 import json
 
@@ -26,26 +29,32 @@ def _is_retryable_llm_error(exc: BaseException) -> bool:
     return True
 
 
-def _request_llm(openai_client: OpenAI, llm_params: dict, messages: list[dict]) -> str:
+def _request_llm(
+    openai_client: OpenAI,
+    llm_params: Mapping[str, Any],
+    messages: Sequence[Mapping[str, Any]],
+) -> str:
     api_mode = llm_params.get("api_mode", "chat_completion")
-    generation_kwargs = dict(llm_params.get("generation_kwargs", {}))
+    generation_kwargs: dict[str, Any] = dict(llm_params.get("generation_kwargs", {}))
 
     if api_mode == "chat_completion":
-        response = openai_client.chat.completions.create(
-            messages=messages,
+        chat_messages = cast(list[ChatCompletionMessageParam], list(messages))
+        response: Any = openai_client.chat.completions.create(
+            messages=chat_messages,
             **generation_kwargs,
         )
-        return response.choices[0].message.content
+        return str(response.choices[0].message.content or "")
 
     if api_mode == "response":
         max_tokens = generation_kwargs.pop("max_tokens", None)
         if max_tokens is not None and "max_output_tokens" not in generation_kwargs:
             generation_kwargs["max_output_tokens"] = max_tokens
+        response_input = cast(ResponseInputParam, list(messages))
         response = openai_client.responses.create(
-            input=messages,
+            input=response_input,
             **generation_kwargs,
         )
-        return response.output_text
+        return str(response.output_text)
 
     raise ValueError(
         f"Unsupported llm.api_mode: {api_mode}. "

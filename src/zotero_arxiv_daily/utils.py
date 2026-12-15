@@ -88,7 +88,7 @@ def extract_tex_code_from_tar(file_path:str, paper_id:str, paper_title:str | Non
     if main_tex is None:
         logger.debug(f"Trying to choose tex file containing the document block as main tex file of {paper_id}")
 
-    file_contents = {}
+    file_contents: dict[str, str] = {}
     doc_block_candidates: list[str] = []
     for t in tex_files:
         f = tar.extractfile(t)
@@ -117,8 +117,9 @@ def extract_tex_code_from_tar(file_path:str, paper_id:str, paper_title:str | Non
                 main_tex = doc_block_candidates[0]
                 logger.debug(f"Multiple document blocks found in {paper_id}; no title provided, using first candidate {main_tex}")
 
+    result: dict[str, str | None] = dict(file_contents)
     if main_tex is not None:
-        main_source:str = file_contents[main_tex]
+        main_source: str = file_contents[main_tex]
         #find and replace all included sub-files
         include_files = re.findall(r'\\input\{(.+?)\}', main_source) + re.findall(r'\\include\{(.+?)\}', main_source)
         for f in include_files:
@@ -128,13 +129,13 @@ def extract_tex_code_from_tar(file_path:str, paper_id:str, paper_title:str | Non
                 file_name = f
             main_source = main_source.replace(f'\\input{{{f}}}', file_contents.get(file_name, ''))
             main_source = main_source.replace(f'\\include{{{f}}}', file_contents.get(file_name, ''))
-        file_contents["all"] = main_source
+        result["all"] = main_source
     else:
         logger.debug(f"Failed to find main tex file of {paper_id}: No tex file containing the document block.")
-        file_contents["all"] = None
-        
+        result["all"] = None
+
     tar.close()
-    return file_contents
+    return result
 
 def extract_markdown_from_pdf(file_path:str) -> str:
     md = pymupdf4llm.to_markdown(file_path,use_ocr=False,header=False,footer=False,ignore_code=True)

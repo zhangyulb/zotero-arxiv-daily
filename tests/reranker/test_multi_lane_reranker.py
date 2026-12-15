@@ -751,3 +751,260 @@ def test_edge_cases_empty_inputs_hydra_config_and_legacy_rerank(config):
     assert [x.title for x in legacy_ranked] == ["P1", "P0"]
     assert p1.score == pytest.approx(8.0)
     assert p0.score == pytest.approx(2.0)
+
+
+class _DeterministicVectorMixin:
+    _VOCAB: tuple[str, ...] = (
+        "kv_cache",
+        "quantization",
+        "fp8",
+        "speculative",
+        "agent",
+        "memory",
+        "tool",
+        "rl",
+        "grpo",
+        "biology",
+    )
+
+    @classmethod
+    def _embed_matrix(cls, texts: list[str]) -> np.ndarray:
+        mat = np.zeros((len(texts), len(cls._VOCAB)), dtype=np.float32)
+        for row_idx, text in enumerate(texts):
+            tokens = re.findall(r"[a-z0-9_]+", (text or "").lower())
+            counts = Counter(tokens)
+            for col_idx, word in enumerate(cls._VOCAB):
+                mat[row_idx, col_idx] = float(counts.get(word, 0))
+            if not np.any(mat[row_idx]):
+                mat[row_idx, -1] = 0.25
+        return mat
+
+    @classmethod
+    def _cosine_matrix(cls, s1: list[str], s2: list[str]) -> np.ndarray:
+        e1 = cls._embed_matrix(s1).astype(np.float64)
+        e2 = cls._embed_matrix(s2).astype(np.float64)
+        n1 = np.linalg.norm(e1, axis=1, keepdims=True)
+        n2 = np.linalg.norm(e2, axis=1, keepdims=True)
+        u1 = np.divide(e1, n1, out=np.zeros_like(e1), where=n1 != 0)
+        u2 = np.divide(e2, n2, out=np.zeros_like(e2), where=n2 != 0)
+        return np.dot(u1, u2.T)
+
+
+class _PreencodingVectorReranker(_DeterministicVectorMixin, BaseReranker):
+    def __init__(self, config: Any = None):
+        self.config = config
+        self.encode_calls: list[list[str]] = []
+        self.sim_calls: list[tuple[list[str], list[str]]] = []
+
+    def encode_texts(self, texts: list[str]) -> np.ndarray:
+        self.encode_calls.append(list(texts))
+        return self._embed_matrix(texts)
+
+    def get_similarity_score(self, s1: list[str], s2: list[str]) -> np.ndarray:
+        self.sim_calls.append((list(s1), list(s2)))
+        return self._cosine_matrix(s1, s2)
+
+
+class _FallbackOnlyVectorReranker(_DeterministicVectorMixin, BaseReranker):
+    def __init__(self, config: Any = None):
+        self.config = config
+        self.sim_calls: list[tuple[list[str], list[str]]] = []
+
+    def get_similarity_score(self, s1: list[str], s2: list[str]) -> np.ndarray:
+        self.sim_calls.append((list(s1), list(s2)))
+        return self._cosine_matrix(s1, s2)
+
+
+def test_rerank_multi_lane_encodes_corpus_once_and_matches_get_similarity_score():
+    corpus = [
+        CorpusPaper(
+            key="Z_INF",
+            title="KV Cache Quantization",
+            abstract="kv_cache quantization fp8 speculative",
+            added_date=datetime(2026, 3, 20, tzinfo=timezone.utc),
+            paths=["inference"],
+        ),
+        CorpusPaper(
+            key="Z_RL",
+            title="GRPO Post-Training",
+            abstract="rl grpo speculative",
+            added_date=datetime(2026, 3, 10, tzinfo=timezone.utc),
+            paths=["rl"],
+        ),
+        CorpusPaper(
+            key="Z_BIO",
+            title="Cell Biology",
+            abstract="biology",
+            added_date=datetime(2026, 2, 1, tzinfo=timezone.utc),
+            paths=["bio"],
+        ),
+    ]
+    papers = [
+        make_sample_paper(
+            title="FP8 KV Cache Kernel",
+            abstract="kv_cache quantization fp8",
+            url="https://arxiv.org/abs/2604.50001",
+        ),
+        make_sample_paper(
+            title="GRPO Scaling",
+            abstract="rl grpo",
+            url="https://arxiv.org/abs/2604.50002",
+        ),
+        make_sample_paper(
+            title="Persistent Agent Memory",
+            abstract="agent memory tool",
+            url="https://arxiv.org/abs/2604.50003",
+        ),
+        make_sample_paper(
+            title="Unrelated Biology Note",
+            abstract="biology",
+            url="https://arxiv.org/abs/2604.50004",
+        ),
+    ]
+    blogs = [
+        _make_blog(
+            title="Deep Serving Blog",
+            abstract="Overview of serving",
+            full_text=" ".join(["intro"] * 20 + ["kv_cache quantization fp8 speculative"] * 15),
+            url="https://example.org/blog/serving-fp8",
+            trust_tier=1,
+        ),
+        _make_blog(
+            title="RL Post-Training Notes",
+            abstract="rl grpo kv_cache",
+            full_text="rl grpo kv_cache speculative",
+            url="https://example.org/blog/rl-notes",
+            trust_tier=2,
+        ),
+    ]
+
+    ml_cfg = _make_ml_config(
+        {
+            "core_mode": "hybrid",
+            "hybrid_alpha": 0.3,
+            "hybrid_k": 2,
+            "secondary_slots": 2,
+            "secondary_min_similarity": 0.42,
+            "secondary_tracks": [
+                {"name": "AI Agents & Memory", "query": "agent memory tool"},
+                {"name": "LLM Inference", "query": "kv_cache quantization fp8"},
+            ],
+            "blog_chunk_words": 25,
+            "blog_chunk_stride": 20,
+        }
+    )
+
+    pre_reranker = _PreencodingVectorReranker(config=ml_cfg)
+    fallback_reranker = _FallbackOnlyVectorReranker(config=ml_cfg)
+
+    digest_pre = pre_reranker.rerank_multi_lane([*papers, *blogs], corpus, top_k_core=2)
+    digest_fallback = fallback_reranker.rerank_multi_lane([*papers, *blogs], corpus, top_k_core=2)
+
+    expected_corpus_texts = [c.embedding_text() or c.abstract for c in corpus]
+    corpus_encode_count = sum(1 for call in pre_reranker.encode_calls if call == expected_corpus_texts)
+    assert corpus_encode_count == 1
+    assert pre_reranker.sim_calls == []
+    assert len(pre_reranker.encode_calls) == 4  # corpus, papers, track queries, blog chunks
+
+    assert [p.title for p in digest_pre.core_papers] == [p.title for p in digest_fallback.core_papers]
+    for p_pre, p_fb in zip(digest_pre.core_papers, digest_fallback.core_papers):
+        assert p_pre.score == pytest.approx(p_fb.score, abs=1e-5)
+        assert p_pre.zotero_neighbors == p_fb.zotero_neighbors
+
+    assert [p.title for p in digest_pre.tail_rescues] == [p.title for p in digest_fallback.tail_rescues]
+    for p_pre, p_fb in zip(digest_pre.tail_rescues, digest_fallback.tail_rescues):
+        assert p_pre.theme == p_fb.theme
+        assert p_pre.score == pytest.approx(p_fb.score, abs=1e-5)
+
+    assert [b.title for b in digest_pre.blog_posts] == [b.title for b in digest_fallback.blog_posts]
+    for b_pre, b_fb in zip(digest_pre.blog_posts, digest_fallback.blog_posts):
+        assert b_pre.score == pytest.approx(b_fb.score, abs=1e-5)
+        assert b_pre.zotero_neighbors == b_fb.zotero_neighbors
+
+    assert digest_pre.arxiv_score_percentiles == pytest.approx(
+        digest_fallback.arxiv_score_percentiles, abs=1e-5
+    )
+
+
+def test_api_reranker_multi_lane_encodes_corpus_once_and_matches_get_similarity_score(
+    config, monkeypatch
+):
+    from zotero_arxiv_daily.reranker.api import ApiReranker
+
+    with open_dict(config):
+        config.reranker.api.key = "test-key"
+        config.reranker.api.base_url = "https://api.example.test/v1"
+        config.reranker.api.model = "test-embed"
+        config.reranker.api.batch_size = 64
+
+    recorded_batches: list[list[str]] = []
+
+    class _StubEmbeddings:
+        def create(self, *, input, model):
+            batch = list(input)
+            recorded_batches.append(batch)
+            vecs = _DeterministicVectorMixin._embed_matrix(batch)
+            return SimpleNamespace(
+                data=[SimpleNamespace(embedding=row.tolist()) for row in vecs]
+            )
+
+    class _StubOpenAI:
+        def __init__(self, **kwargs):
+            self.embeddings = _StubEmbeddings()
+
+    monkeypatch.setattr("zotero_arxiv_daily.reranker.api.OpenAI", _StubOpenAI)
+
+    corpus = [
+        CorpusPaper(
+            key="Z1",
+            title="KV Cache Quantization",
+            abstract="kv_cache quantization fp8",
+            added_date=datetime(2026, 3, 20, tzinfo=timezone.utc),
+            paths=["inference"],
+        ),
+        CorpusPaper(
+            key="Z2",
+            title="RL Post-Training",
+            abstract="rl grpo",
+            added_date=datetime(2026, 3, 10, tzinfo=timezone.utc),
+            paths=["rl"],
+        ),
+    ]
+    papers = [
+        make_sample_paper(
+            title="FP8 Kernel",
+            abstract="kv_cache quantization fp8",
+            url="https://arxiv.org/abs/2604.60001",
+        ),
+        make_sample_paper(
+            title="Agent Memory",
+            abstract="agent memory tool",
+            url="https://arxiv.org/abs/2604.60002",
+        ),
+    ]
+    blogs = [
+        _make_blog(
+            title="Serving Blog",
+            abstract="kv_cache fp8 speculative",
+            full_text="kv_cache fp8 speculative quantization",
+            url="https://example.org/blog/api-serving",
+            trust_tier=1,
+        )
+    ]
+
+    api_reranker = ApiReranker(config)
+    digest_pre = api_reranker.rerank_multi_lane([*papers, *blogs], corpus, top_k_core=1)
+
+    expected_corpus_texts = [c.embedding_text() or c.abstract for c in corpus]
+    corpus_batch_count = sum(1 for batch in recorded_batches if batch == expected_corpus_texts)
+    assert corpus_batch_count == 1
+
+    # Compare against forcing ApiReranker's get_similarity_score path directly
+    fallback_api = ApiReranker(config)
+    monkeypatch.setattr(fallback_api, "_supports_preencoded_corpus", lambda: False)
+    digest_fb = fallback_api.rerank_multi_lane([*papers, *blogs], corpus, top_k_core=1)
+
+    assert [p.title for p in digest_pre.core_papers] == [p.title for p in digest_fb.core_papers]
+    assert digest_pre.core_papers[0].score == pytest.approx(digest_fb.core_papers[0].score, abs=1e-5)
+    assert [b.title for b in digest_pre.blog_posts] == [b.title for b in digest_fb.blog_posts]
+    assert digest_pre.blog_posts[0].score == pytest.approx(digest_fb.blog_posts[0].score, abs=1e-5)

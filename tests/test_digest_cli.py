@@ -333,7 +333,6 @@ def test_stage_digest_bundle_and_cli_commands(monkeypatch, tmp_path, config):
     _ = json.loads((out_dir / "manifest.json").read_text(encoding="utf-8"))
 
 
-
 def _create_enriched_zotero_sqlite(db_path: Path) -> Path:
     conn = sqlite3.connect(db_path)
     cur = conn.cursor()

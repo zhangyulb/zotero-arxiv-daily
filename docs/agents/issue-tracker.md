@@ -11,7 +11,7 @@ Issues and specs for this repo live as GitHub issues. Use the `gh` CLI for all o
 - **Apply / remove labels**: `gh issue edit <number> --add-label "..."` / `--remove-label "..."`
 - **Close**: `gh issue close <number> --comment "..."`
 
-Infer the repo from `git remote -v`. On workstations where `gh` defaults to an enterprise host (e.g. `github.pie.apple.com`), prefix commands with `GH_HOST=github.com` and pass `--repo zhangyulb/zotero-arxiv-daily`. If authenticated endpoints (such as `gh run view <id> --log` or `gh variable list`) fail with HTTP 401/403 because `gh`'s stored `github.com` token is stale, supply the token from the git credential helper:
+Infer the repo from `git remote -v`. On workstations where `gh` defaults to an enterprise host, prefix commands with `GH_HOST=github.com` and pass `--repo zhangyulb/zotero-arxiv-daily`. If authenticated endpoints (such as `gh run view <id> --log` or `gh variable list`) fail with HTTP 401/403 because `gh`'s stored `github.com` token is stale, supply the token from the git credential helper:
 
 ```bash
 GH_TOKEN=$(printf "protocol=https\nhost=github.com\n\n" | git credential fill | sed -n 's/^password=//p') \

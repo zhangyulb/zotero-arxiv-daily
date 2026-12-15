@@ -626,8 +626,7 @@ def build_child_note_payload(paper: Paper, parent_key: str) -> dict[str, Any]:
         meta_parts.append(f"<strong>Action:</strong> {_esc(paper.action)}")
     if paper.score is not None:
         meta_parts.append(f"<strong>Score:</strong> {float(paper.score):.3f}")
-    if paper.lane:
-        meta_parts.append(f"<strong>Lane:</strong> {_esc(paper.lane)}")
+    meta_parts.append(f"<strong>Lane:</strong> {_esc(paper.lane)}")
     if paper.theme:
         meta_parts.append(f"<strong>Theme:</strong> {_esc(paper.theme)}")
     if meta_parts:
@@ -695,7 +694,8 @@ class LibraryDedupIndex:
     def add_zotero_item(self, item: dict[str, Any]) -> None:
         if not isinstance(item, dict):
             return
-        data = item.get("data") if isinstance(item.get("data"), dict) else item
+        raw_data = item.get("data")
+        data: dict[str, Any] = raw_data if isinstance(raw_data, dict) else item
         item_type = data.get("itemType", "")
         if item_type in _NON_BIBLIOGRAPHIC_TYPES or data.get("deleted") is True:
             return
@@ -1750,7 +1750,8 @@ def _index_collections(collections: list[dict[str, Any]]) -> dict[tuple[str | bo
     for col in collections:
         if not isinstance(col, dict):
             continue
-        data = col.get("data") if isinstance(col.get("data"), dict) else col
+        raw_data = col.get("data")
+        data: dict[str, Any] = raw_data if isinstance(raw_data, dict) else col
         key = str(col.get("key") or data.get("key") or "").strip()
         name = str(data.get("name") or "").strip()
         raw_parent = data.get("parentCollection")

@@ -247,7 +247,7 @@ class Executor:
             source: get_retriever_cls(source)(config) for source in config.executor.source
         }
         self.reranker = get_reranker_cls(config.executor.reranker)(config)
-        openai_client_kwargs = {
+        openai_client_kwargs: dict[str, Any] = {
             "api_key": config.llm.api.key,
             "base_url": config.llm.api.base_url,
         }

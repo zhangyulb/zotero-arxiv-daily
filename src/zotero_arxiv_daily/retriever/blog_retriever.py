@@ -18,7 +18,8 @@ from urllib.parse import urljoin, urlsplit
 
 import feedparser
 from loguru import logger
-from lxml import etree, html as lxml_html
+from lxml import html as lxml_html
+from lxml.html import etree
 from omegaconf import DictConfig, ListConfig
 import requests
 from tenacity import retry, retry_if_exception, stop_after_attempt, wait_exponential
@@ -43,8 +44,15 @@ DEFAULT_WATERMARK_PATH = "~/.cache/zotero-arxiv-daily/blog_watermarks.sqlite"
 DEFAULT_LOOKBACK_DAYS = 7
 DEFAULT_TIMEOUT_SECONDS = 15.0
 
-_VALID_FORMATS = frozenset({"rss", "atom", "sitemap", "html_index"})
-_VALID_TIERS = frozenset({1, 2, 3})
+_FORMAT_MAP: dict[str, Literal["rss", "atom", "sitemap", "html_index"]] = {
+    "rss": "rss",
+    "atom": "atom",
+    "sitemap": "sitemap",
+    "html_index": "html_index",
+}
+_TIER_MAP: dict[int, Literal[1, 2, 3]] = {1: 1, 2: 2, 3: 3}
+_VALID_FORMATS = frozenset(_FORMAT_MAP)
+_VALID_TIERS = frozenset(_TIER_MAP)
 
 _SKIP_RAW_LATEX_TAGS = frozenset({"script", "style", "code", "pre", "noscript", "textarea", "svg"})
 _BOILERPLATE_ANCESTOR_TAGS = frozenset({"nav", "header", "footer", "aside"})
@@ -138,7 +146,7 @@ class BlogSourceSpec:
         name = str(raw.get("name") or "").strip()
         home_url = str(raw.get("home_url") or "").strip()
         feed_url = str(raw.get("feed_url") or "").strip()
-        fmt = str(raw.get("format") or "").strip().lower()
+        raw_fmt = str(raw.get("format") or "").strip().lower()
 
         if not source_id:
             raise ValueError("Blog source entry missing non-empty 'id'")
@@ -146,9 +154,10 @@ class BlogSourceSpec:
             raise ValueError(f"Blog source '{source_id}' missing non-empty 'name'")
         if not feed_url:
             raise ValueError(f"Blog source '{source_id}' missing non-empty 'feed_url'")
-        if fmt not in _VALID_FORMATS:
+        fmt = _FORMAT_MAP.get(raw_fmt)
+        if fmt is None:
             raise ValueError(
-                f"Blog source '{source_id}' has unsupported format '{fmt}'; "
+                f"Blog source '{source_id}' has unsupported format '{raw_fmt}'; "
                 f"expected one of {sorted(_VALID_FORMATS)}"
             )
 
@@ -156,11 +165,12 @@ class BlogSourceSpec:
         if raw_tier is None:
             raise ValueError(f"Blog source '{source_id}' missing 'tier'")
         try:
-            tier = int(raw_tier)
+            raw_tier_int = int(raw_tier)
         except (TypeError, ValueError) as exc:
             raise ValueError(f"Blog source '{source_id}' has invalid tier: {raw_tier!r}") from exc
-        if tier not in _VALID_TIERS:
-            raise ValueError(f"Blog source '{source_id}' tier must be 1, 2, or 3; got {tier}")
+        tier = _TIER_MAP.get(raw_tier_int)
+        if tier is None:
+            raise ValueError(f"Blog source '{source_id}' tier must be 1, 2, or 3; got {raw_tier_int}")
 
         raw_url_pattern = raw.get("url_pattern")
         url_pattern = str(raw_url_pattern).strip() if raw_url_pattern else None
